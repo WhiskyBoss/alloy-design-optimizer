@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>合金設計最佳化 Alloy Design Optimizer</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--txt:#e6edf3;--mut:#9aa7b4;--acc:#3fb950;--acc2:#58a6ff;--warn:#d29922}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:var(--bg);color:var(--txt);line-height:1.55}
+header{padding:22px 16px 8px;max-width:1100px;margin:auto}h1{margin:0;font-size:1.7rem}h1 span{color:var(--acc);font-size:1.05rem}
+.sub{color:var(--mut);max-width:850px}.wrap{max-width:1100px;margin:auto;padding:12px 16px 30px;display:grid;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}h2{margin:.1em 0 .6em;font-size:1.08rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+label{display:block;font-size:.88rem;color:var(--mut);margin:10px 0 2px}label b{color:var(--txt);float:right}
+input[type=range]{width:100%;accent-color:var(--acc)}select,button{background:#21262d;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px 12px;font-size:.95rem}
+button{cursor:pointer}button:hover,button.on{border-color:var(--acc);color:var(--acc)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+canvas{width:100%;height:auto;display:block;background:#0a0e13;border:1px solid var(--line);border-radius:10px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.stat{background:#0a0e13;border:1px solid var(--line);border-radius:10px;padding:10px}.stat small{color:var(--mut);display:block}.stat strong{font-size:1.12rem;color:var(--acc)}
+.legend{font-size:.85rem;color:var(--mut)}code{color:var(--acc2)}
+table{width:100%;border-collapse:collapse;font-size:.85rem}th,td{border-bottom:1px solid var(--line);padding:6px 4px;text-align:right}th{color:var(--mut)}
+.bar{display:flex;height:26px;border-radius:6px;overflow:hidden;border:1px solid var(--line);margin:8px 0}
+.bar div{display:flex;align-items:center;justify-content:center;font-size:.72rem;color:#0d1117;font-weight:700;min-width:0;overflow:hidden}
+footer{max-width:1100px;margin:auto;padding:0 16px 34px;color:var(--mut);font-size:.85rem}
+@media(max-width:560px){h1{font-size:1.35rem}table{font-size:.76rem}}
+</style>
+</head>
+<body>
+<header>
+<h1>合金設計最佳化 <span>Alloy Design Optimizer</span></h1>
+<p class="sub">在 Fe–Cr–Ni–Mo–Al–Ti 成分空間中，用 NSGA-II 多目標演化同時追求高強度、高延性、低密度、低成本。沒有單一「最佳」合金——只有一條 Pareto 前緣，代表每個取捨點都無法在不犧牲其他目標下再改進。</p>
+</header>
+<main class="wrap">
+<section class="card">
+<h2>NSGA-II 參數（替代模型／示意）</h2>
+<div class="grid">
+<div>
+<label>族群大小 <b id="v-pop"></b></label><input id="pop" type="range" min="30" max="200" step="10" value="100">
+<label>突變率 <b id="v-mut"></b></label><input id="mut" type="range" min="0.02" max="0.5" step="0.01" value="0.15">
+</div>
+<div>
+<label>交配率（SBX） <b id="v-cross"></b></label><input id="cross" type="range" min="0.5" max="1" step="0.05" value="0.9">
+<label>每輪世代數 <b id="v-gens"></b></label><input id="gens" type="range" min="5" max="100" step="5" value="30">
+</div>
+</div>
+<div class="row" style="margin-top:12px">
+<button id="run">▶ 演化</button><button id="step">單步一代</button><button id="reset">重置族群</button>
+<label style="margin:0">Pareto 圖軸：
+<select id="axes"><option value="sd">強度 vs 延性</option><option value="sc">強度 vs 成本</option>
+<option value="sden">強度 vs 密度</option><option value="dc">延性 vs 成本</option></select></label>
+</div>
+<p class="legend">流程：非支配排序（non-dominated sorting）分層 → 擁擠距離（crowding distance）保持多樣性 → 二元競賽選拔 → SBX 交配＋多項式突變 → 菁英合併（μ+λ）存活。成分經修復（repair）保證總和 100% 且在各元素上下限內。</p>
+</section>
+
+<section class="stats" id="stats"></section>
+
+<section class="grid">
+<div class="card"><h2>Pareto 前緣（即時）</h2><canvas id="cv-pareto" width="540" height="380"></canvas>
+<p class="legend">綠點＝第一前緣（非支配解），灰點＝其餘族群。點選圖上任一點（或下方表格）查看其成分。</p></div>
+<div class="card"><h2>選定合金成分</h2><div id="comp-bar" class="bar"></div><div id="comp-detail" class="legend"></div>
+<h2 style="margin-top:16px">超體積（hypervolume）進展</h2><canvas id="cv-hv" width="540" height="180"></canvas>
+<p class="legend">強度–延性平面上前緣支配的面積（相對參考點）；上升代表前緣整體推進。</p></div>
+</section>
+
+<section class="card"><h2>Pareto 前緣代表解（依強度排序，節錄）</h2>
+<div style="overflow-x:auto"><table id="front-table"></table></div>
+<p class="legend">性質由替代模型（surrogate）估計：混合律密度／成本、固溶強化（√c 項）、Al–Ti 析出強化交互作用、延性隨強化與脆性相分數下降。為示意／教學模型，非 CALPHAD 或實測數據。</p>
+</section>
+</main>
+<footer>免責聲明：本頁為非營利教育用途之示意／教學模型，替代模型未經實驗校準，演化結果不得用於實際合金設計、製造或安全相關決策。真實設計需熱力學計算、製程考量與實驗驗證。</footer>
+
+<script>
+"use strict";
+/* Elements: density g/cm3, cost $/kg, solid-solution strengthening MPa at sqrt(c),
+   ductility penalty, bounds (mass fraction) */
+var ELEMENTS=[
+ {sym:"Fe",name:"鐵",density:7.87,cost:0.8,ss:0,duct:0,min:0.30,max:0.95,color:"#8b949e"},
+ {sym:"Cr",name:"鉻",density:7.19,cost:9,ss:450,duct:18,min:0,max:0.30,color:"#3fb950"},
+ {sym:"Ni",name:"鎳",density:8.91,cost:18,ss:350,duct:-10,min:0,max:0.35,color:"#58a6ff"},
+ {sym:"Mo",name:"鉬",density:10.28,cost:45,ss:900,duct:35,min:0,max:0.10,color:"#bc8cff"},
+ {sym:"Al",name:"鋁",density:2.70,cost:2.5,ss:350,duct:22,min:0,max:0.15,color:"#d29922"},
+ {sym:"Ti",name:"鈦",density:4.51,cost:12,ss:750,duct:30,min:0,max:0.08,color:"#f0883e"}];
+function mulberry32(seed){var a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;
+ var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;
+ return((t^t>>>14)>>>0)/4294967296;};}
+/* repair: clip to bounds, renormalise to sum 1 (iterate a few times) */
+function repair(comp){
+ var c=comp.slice();
+ for(var it=0;it<8;it++){
+  c=c.map(function(v,i){return Math.min(ELEMENTS[i].max,Math.max(ELEMENTS[i].min,v));});
+  var s=c.reduce(function(a,v){return a+v;},0);
+  if(Math.abs(s-1)<1e-12)break;
+  /* distribute deficit/surplus over elements with room */
+  var diff=1-s;
+  for(var i=0;i<c.length&&Math.abs(diff)>1e-12;i++){
+   var room=diff>0?ELEMENTS[i].max-c[i]:c[i]-ELEMENTS[i].min;
+   var delta=Math.sign(diff)*Math.min(Math.abs(diff),room);
+   c[i]+=delta;diff-=delta;}
+ }
+ var sum=c.reduce(function(a,v){return a+v;},0);
+ return c.map(function(v){return v/sum;});
+}
+/* surrogate properties; objectives to MINIMISE: [-strength,-ductility,density,cost] */
+function evaluate(comp){
+ var density=0,cost=0,strength=280,ductility=42; /* Fe baseline MPa / % */
+ comp.forEach(function(c,i){var e=ELEMENTS[i];
+  density+=c*e.density;cost+=c*e.cost;
+  strength+=e.ss*Math.sqrt(Math.max(c,0));
+  ductility-=e.duct*c;});
+ /* Al-Ti precipitation (gamma-prime like) interaction + Cr-Ni synergy */
+ strength+=2600*Math.sqrt(Math.max(comp[4],0)*Math.max(comp[5],0));
+ strength+=450*comp[1]*comp[2];
+ ductility-=260*Math.sqrt(Math.max(comp[4],0)*Math.max(comp[5],0));
+ ductility=Math.max(2,Math.min(55,ductility-(strength-280)*0.012));
+ return {strength:strength,ductility:ductility,density:density,cost:cost,
+  objectives:[-strength,-ductility,density,cost]};
+}
+function dominates(a,b){ /* objective vectors, minimise */
+ var better=false;
+ for(var i=0;i<a.length;i++){if(a[i]>b[i]+1e-12)return false;if(a[i]<b[i]-1e-12)better=true;}
+ return better;
+}
+/* fast non-dominated sort -> array of fronts (arrays of indices) */
+function nonDominatedSort(objs){
+ var n=objs.length,domCount=new Array(n).fill(0),dominated=[[]],fronts=[[]];
+ for(var i=0;i<n;i++){dominated.push([]);
+  for(var j=0;j<n;j++){if(i===j)continue;
+   if(dominates(objs[i],objs[j]))dominated[i].push(j);
+   else if(dominates(objs[j],objs[i]))domCount[i]++;}
+  if(domCount[i]===0)fronts[0].push(i);}
+ var k=0;
+ while(fronts[k].length){var next=[];
+  fronts[k].forEach(function(i){dominated[i].forEach(function(j){
+   if(--domCount[j]===0)next.push(j);});});
+  fronts.push(next);k++;}
+ return fronts.filter(function(f){return f.length;});
+}
+/* crowding distance within one front */
+function crowdingDistance(objs,front){
+ var dist={};front.forEach(function(i){dist[i]=0;});
+ if(front.length<=2){front.forEach(function(i){dist[i]=Infinity;});return dist;}
+ var m=objs[0].length;
+ for(var o=0;o<m;o++){
+  var sorted=front.slice().sort(function(a,b){return objs[a][o]-objs[b][o];});
+  var lo=objs[sorted[0]][o],hi=objs[sorted[sorted.length-1]][o],range=hi-lo||1;
+  dist[sorted[0]]=Infinity;dist[sorted[sorted.length-1]]=Infinity;
+  for(var i=1;i<sorted.length-1;i++)
+   dist[sorted[i]]+=(objs[sorted[i+1]][o]-objs[sorted[i-1]][o])/range;
+ }
+ return dist;
+}
+/* 2D hypervolume (maximise x,y) w.r.t. reference point, non-dominated subset */
+function hypervolume2D(points,ref){
+ var pts=points.filter(function(p){return p[0]>ref[0]&&p[1]>ref[1];})
+  .sort(function(a,b){return b[0]-a[0];});
+ var hv=0,maxY=ref[1];
+ pts.forEach(function(p){if(p[1]>maxY){hv+=(p[0]-ref[0])*(p[1]-maxY);maxY=p[1];}});
+ return hv;
+}
+function randomComp(rng){
+ var c=ELEMENTS.map(function(e){return e.min+rng()*(e.max-e.min);});
+ return repair(c);
+}
+/* SBX crossover */
+function sbx(p1,p2,rng,eta){
+ eta=eta||15;var c1=[],c2=[];
+ for(var i=0;i<p1.length;i++){var u=rng(),beta;
+  beta=u<=0.5?Math.pow(2*u,1/(eta+1)):Math.pow(1/(2*(1-u)),1/(eta+1));
+  c1.push(0.5*((1+beta)*p1[i]+(1-beta)*p2[i]));
+  c2.push(0.5*((1-beta)*p1[i]+(1+beta)*p2[i]));}
+ return [repair(c1),repair(c2)];
+}
+function mutate(comp,rng,rate,eta){
+ eta=eta||20;
+ var c=comp.map(function(v,i){if(rng()>rate)return v;
+  var e=ELEMENTS[i],u=rng(),delta;
+  delta=u<0.5?Math.pow(2*u,1/(eta+1))-1:1-Math.pow(2*(1-u),1/(eta+1));
+  return v+delta*(e.max-e.min)*0.5;});
+ return repair(c);
+}
+function makeIndividual(comp){var ev=evaluate(comp);
+ return {comp:comp,strength:ev.strength,ductility:ev.ductility,density:ev.density,
+  cost:ev.cost,objectives:ev.objectives,rank:0,crowding:0};}
+function rankAndCrowd(pop){
+ var objs=pop.map(function(p){return p.objectives;});
+ var fronts=nonDominatedSort(objs);
+ fronts.forEach(function(front,r){var d=crowdingDistance(objs,front);
+  front.forEach(function(i){pop[i].rank=r;pop[i].crowding=d[i];});});
+ return fronts;
+}
+function createOptimizer(opts){
+ opts=opts||{};
+ var rng=mulberry32(opts.seed==null?7:opts.seed);
+ var popSize=opts.popSize||100,mutRate=opts.mutRate==null?0.15:opts.mutRate,
+     crossRate=opts.crossRate==null?0.9:opts.crossRate;
+ var pop=[];for(var i=0;i<popSize;i++)pop.push(makeIndividual(randomComp(rng)));
+ rankAndCrowd(pop);
+ var opt={pop:pop,generation:0,hvHistory:[],popSize:popSize};
+ function recordHV(){var front=opt.pop.filter(function(p){return p.rank===0;});
+  opt.hvHistory.push(hypervolume2D(front.map(function(p){return [p.strength,p.ductility];}),[200,0]));}
+ recordHV();
+ function tournament(){
+  var a=opt.pop[(rng()*opt.pop.length)|0],b=opt.pop[(rng()*opt.pop.length)|0];
+  if(a.rank!==b.rank)return a.rank<b.rank?a:b;
+  return a.crowding>=b.crowding?a:b;}
+ opt.step=function(){
+  var children=[];
+  while(children.length<popSize){
+   var p1=tournament(),p2=tournament(),kids;
+   if(rng()<crossRate)kids=sbx(p1.comp,p2.comp,rng);
+   else kids=[p1.comp.slice(),p2.comp.slice()];
+   children.push(makeIndividual(mutate(kids[0],rng,mutRate)));
+   if(children.length<popSize)children.push(makeIndividual(mutate(kids[1],rng,mutRate)));
+  }
+  var combined=opt.pop.concat(children);
+  var fronts=rankAndCrowd(combined),next=[];
+  for(var f=0;f<fronts.length&&next.length<popSize;f++){
+   var front=fronts[f].map(function(i){return combined[i];});
+   if(next.length+front.length<=popSize)next=next.concat(front);
+   else{front.sort(function(a,b){return b.crowding-a.crowding;});
+    next=next.concat(front.slice(0,popSize-next.length));}
+  }
+  opt.pop=next;rankAndCrowd(opt.pop);opt.generation++;recordHV();
+  return opt;
+ };
+ opt.configure=function(o){if(o.mutRate!=null)mutRate=o.mutRate;if(o.crossRate!=null)crossRate=o.crossRate;};
+ opt.run=function(gens){for(var g=0;g<gens;g++)opt.step();return opt;};
+ opt.front=function(){return opt.pop.filter(function(p){return p.rank===0;});};
+ return opt;
+}
+
+/* ---------- UI ---------- */
+function $(id){return document.getElementById(id);}
+function ctxOf(id){var cv=$(id);if(!cv||!cv.getContext)return null;try{return cv.getContext("2d");}catch(e){return null;}}
+var opt=null,selected=null,plotPts=[];
+var AXES={sd:{x:"strength",y:"ductility",xl:"強度 MPa →",yl:"延性 % →"},
+ sc:{x:"cost",y:"strength",xl:"成本 $/kg →",yl:"強度 MPa →"},
+ sden:{x:"density",y:"strength",xl:"密度 g/cm³ →",yl:"強度 MPa →"},
+ dc:{x:"cost",y:"ductility",xl:"成本 $/kg →",yl:"延性 % →"}};
+function reset(){opt=createOptimizer({seed:(Math.random()*1e9)|0,popSize:+$("pop").value,
+ mutRate:+$("mut").value,crossRate:+$("cross").value});
+ selected=opt.front().slice().sort(function(a,b){return b.strength-a.strength;})[0];draw();}
+function labels(){$("v-pop").textContent=$("pop").value;$("v-mut").textContent=$("mut").value;
+ $("v-cross").textContent=$("cross").value;$("v-gens").textContent=$("gens").value;}
+function draw(){
+ labels();if(!opt)return;
+ var front=opt.front();
+ var bestS=Math.max.apply(null,opt.pop.map(function(p){return p.strength;}));
+ var bestD=Math.max.apply(null,opt.pop.map(function(p){return p.ductility;}));
+ var minC=Math.min.apply(null,opt.pop.map(function(p){return p.cost;}));
+ var stats=[["世代",opt.generation],["Pareto 前緣解數",front.length],
+  ["最高強度",bestS.toFixed(0)+" MPa"],["最高延性",bestD.toFixed(1)+" %"],
+  ["最低成本","$"+minC.toFixed(2)+"/kg"],
+  ["超體積",opt.hvHistory[opt.hvHistory.length-1].toFixed(0)]];
+ $("stats").innerHTML=stats.map(function(s){return '<div class="stat"><small>'+s[0]+"</small><strong>"+s[1]+"</strong></div>";}).join("");
+ drawPareto();drawHV();drawComp();drawTable(front);
+}
+function drawPareto(){var ctx=ctxOf("cv-pareto");if(!ctx)return;
+ var W=540,H=380;ctx.clearRect(0,0,W,H);
+ var ax=AXES[$("axes").value];
+ var xs=opt.pop.map(function(p){return p[ax.x];}),ys=opt.pop.map(function(p){return p[ax.y];});
+ var x0=Math.min.apply(null,xs),x1=Math.max.apply(null,xs),
+     y0=Math.min.apply(null,ys),y1=Math.max.apply(null,ys);
+ var px=(x1-x0)*0.08||1,py=(y1-y0)*0.08||1;x0-=px;x1+=px;y0-=py;y1+=py;
+ var X=function(v){return 56+(W-76)*(v-x0)/(x1-x0);},Y=function(v){return 16+(H-60)*(1-(v-y0)/(y1-y0));};
+ ctx.strokeStyle="#30363d";ctx.strokeRect(56,16,W-76,H-60);
+ ctx.fillStyle="#9aa7b4";ctx.font="11px system-ui";
+ for(var i=0;i<=4;i++){ctx.fillText((x0+(x1-x0)*i/4).toFixed(1),X(x0+(x1-x0)*i/4)-10,H-26);
+  ctx.fillText((y0+(y1-y0)*i/4).toFixed(1),8,Y(y0+(y1-y0)*i/4)+4);}
+ ctx.fillText(ax.xl,W/2-30,H-8);
+ ctx.save();ctx.translate(14,H/2);ctx.rotate(-Math.PI/2);ctx.fillText(ax.yl,-30,0);ctx.restore();
+ plotPts=opt.pop.map(function(p){return {x:X(p[ax.x]),y:Y(p[ax.y]),ind:p};});
+ /* front polyline sorted by x */
+ var fp=plotPts.filter(function(q){return q.ind.rank===0;}).sort(function(a,b){return a.x-b.x;});
+ ctx.strokeStyle="rgba(63,185,80,.6)";ctx.lineWidth=1.5;ctx.beginPath();
+ fp.forEach(function(q,i){i?ctx.lineTo(q.x,q.y):ctx.moveTo(q.x,q.y);});ctx.stroke();
+ plotPts.forEach(function(q){ctx.fillStyle=q.ind.rank===0?"#3fb950":"rgba(139,148,158,.55)";
+  ctx.beginPath();ctx.arc(q.x,q.y,q.ind.rank===0?4:3,0,7);ctx.fill();});
+ if(selected){var sx=X(selected[ax.x]),sy=Y(selected[ax.y]);
+  ctx.strokeStyle="#d29922";ctx.lineWidth=2;ctx.beginPath();ctx.arc(sx,sy,8,0,7);ctx.stroke();}}
+function drawHV(){var ctx=ctxOf("cv-hv");if(!ctx)return;
+ var W=540,H=180;ctx.clearRect(0,0,W,H);var h=opt.hvHistory;
+ if(h.length<2){ctx.fillStyle="#9aa7b4";ctx.fillText("按「演化」開始",20,30);return;}
+ var lo=Math.min.apply(null,h)*0.98,hi=Math.max.apply(null,h)*1.01;
+ var X=function(i){return 46+(W-62)*i/(h.length-1);},
+     Y=function(v){return 12+(H-44)*(1-(v-lo)/((hi-lo)||1));};
+ ctx.strokeStyle="#30363d";ctx.strokeRect(46,12,W-62,H-44);
+ ctx.strokeStyle="#3fb950";ctx.lineWidth=2;ctx.beginPath();
+ h.forEach(function(v,i){i?ctx.lineTo(X(i),Y(v)):ctx.moveTo(X(i),Y(v));});ctx.stroke();
+ ctx.fillStyle="#9aa7b4";ctx.font="11px system-ui";
+ ctx.fillText("世代 →",W/2,H-6);ctx.fillText(hi.toFixed(0),4,20);ctx.fillText(lo.toFixed(0),4,H-34);}
+function drawComp(){if(!selected)return;
+ $("comp-bar").innerHTML=selected.comp.map(function(c,i){
+  return '<div style="background:'+ELEMENTS[i].color+";width:"+(c*100)+'%">'+
+   (c>0.045?ELEMENTS[i].sym+" "+(c*100).toFixed(0)+"%":"")+"</div>";}).join("");
+ $("comp-detail").innerHTML=
+  selected.comp.map(function(c,i){return ELEMENTS[i].sym+" "+ELEMENTS[i].name+" "+(c*100).toFixed(1)+"%";}).join(" · ")+
+  "<br>強度 <b>"+selected.strength.toFixed(0)+" MPa</b> · 延性 <b>"+selected.ductility.toFixed(1)+
+  " %</b> · 密度 <b>"+selected.density.toFixed(2)+" g/cm³</b> · 成本 <b>$"+selected.cost.toFixed(2)+"/kg</b>"+
+  " · 前緣層級 "+(selected.rank+1);}
+function drawTable(front){
+ var rows=front.slice().sort(function(a,b){return b.strength-a.strength;}).slice(0,12);
+ var html="<tr><th>強度 MPa</th><th>延性 %</th><th>密度</th><th>成本 $/kg</th>"+
+  ELEMENTS.map(function(e){return "<th>"+e.sym+"%</th>";}).join("")+"</tr>";
+ rows.forEach(function(p){html+="<tr><td>"+p.strength.toFixed(0)+"</td><td>"+p.ductility.toFixed(1)+
+  "</td><td>"+p.density.toFixed(2)+"</td><td>"+p.cost.toFixed(2)+"</td>"+
+  p.comp.map(function(c){return "<td>"+(c*100).toFixed(1)+"</td>";}).join("")+"</tr>";});
+ $("front-table").innerHTML=html;}
+$("run").addEventListener("click",function(){
+ opt.configure({mutRate:+$("mut").value,crossRate:+$("cross").value});
+ var gens=+$("gens").value,done=0;
+ (function chunk(){var n=Math.min(5,gens-done);opt.run(n);done+=n;draw();
+  if(done<gens&&typeof requestAnimationFrame==="function")requestAnimationFrame(chunk);})();});
+$("step").addEventListener("click",function(){opt.step();draw();});
+$("reset").addEventListener("click",reset);
+$("axes").addEventListener("change",draw);
+["pop","mut","cross","gens"].forEach(function(id){$(id).addEventListener("input",labels);});
+$("cv-pareto").addEventListener("click",function(ev){
+ var rect=this.getBoundingClientRect();
+ var mx=(ev.clientX-rect.left)*540/rect.width,my=(ev.clientY-rect.top)*380/rect.height;
+ var best=null,bd=1e9;
+ plotPts.forEach(function(q){var d=(q.x-mx)*(q.x-mx)+(q.y-my)*(q.y-my);
+  if(d<bd){bd=d;best=q;}});
+ if(best){selected=best.ind;draw();}});
+reset();
+window.__app={ELEMENTS:ELEMENTS,repair:repair,evaluate:evaluate,dominates:dominates,
+ nonDominatedSort:nonDominatedSort,crowdingDistance:crowdingDistance,
+ hypervolume2D:hypervolume2D,randomComp:randomComp,sbx:sbx,mutate:mutate,
+ createOptimizer:createOptimizer,mulberry32:mulberry32};
+</script>
+</body>
+</html>
